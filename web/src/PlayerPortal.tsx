@@ -982,9 +982,29 @@ function PlayerBag({
   const [analysisResult,setAnalysisResult]=useState<any|null>(null);
   const [analysisBusy,setAnalysisBusy]=useState(false);
 
-  const documentRows=useMemo(()=>playerClues(portal),[portal]);
+  // The cover belongs to the item. A document's attached pages stay in the reader.
+  const {documentRows,looseItems}=useMemo(()=>{
+    const portraits=[portal.character,...(portal.otherCharacters??[]),...(portal.relationships??[])]
+      .map(person=>person?.portrait).filter(Boolean);
+    function itemCover(media:any){
+      if(!media?.source||media.category==='CHARACTER')return null;
+      const isPortrait=portraits.some(p=>p.source===media.source||
+        (media.externalId&&p.externalId===media.externalId));
+      return isPortrait?null:media;
+    }
+    const cleanItem=(o:any)=>({...o,visualMedia:itemCover(o.visualMedia)});
+    const documentRows=playerClues(portal).map(d=>{
+      const object=d.object?cleanItem(d.object):null;
+      const visualMedia=itemCover(d.visualMedia);
+      // Do not promote a clue illustration to the cover of an unillustrated object.
+      const cover=object?object.visualMedia:
+        (d.immersiveDocument?.media?.length&&d.presentationMode!=='IMAGE'?null:visualMedia);
+      return {...d,object,visualMedia,cover};
+    });
+    return {documentRows,looseItems:(portal.inventory??[]).map(cleanItem)};
+  },[portal]);
   const docObjectIds=new Set(documentRows.map(d=>d.objectExternalId).filter(Boolean));
-  const objects=(portal.inventory??[]).filter((o:any)=>!docObjectIds.has(o.objectExternalId));
+  const objects=looseItems.filter((o:any)=>!docObjectIds.has(o.objectExternalId));
   const resources=(portal.resources??[]).filter((r:any)=>['RES_PA','RES_CASH'].includes(String(r.resourceExternalId)));
   const cash=resources.find((r:any)=>r.resourceExternalId==='RES_CASH');
   const cashValue=Number(cash?.currentValue??0);
@@ -1074,11 +1094,11 @@ function PlayerBag({
                 <span className="bagOwnedBadge">{d.owned?tr(portal,'Dans votre sac','In your bag'):tr(portal,'Déjà découvert · support non détenu','Previously discovered · no longer held')}</span>
               </div>
 
-              {(d.object?.visualMedia||d.visualMedia)&&
+              {d.cover&&
                 <div className="bagLinkedObjectVisual">
                   <img
-                    src={(d.object?.visualMedia||d.visualMedia).source}
-                    alt={(d.object?.visualMedia||d.visualMedia).altText||d.object?.name||d.playerName}
+                    src={d.cover.source}
+                    alt={d.cover.altText||d.object?.name||d.playerName}
                   />
                   <span>
                     <small>
@@ -1091,7 +1111,7 @@ function PlayerBag({
                 </div>
               }
 
-              <ImmersiveDocument entry={d} language={portal.session?.language}/>
+              <ImmersiveDocument entry={d} paperPreview={!d.cover} language={portal.session?.language}/>
               <div className="bagDocumentMeta">
                 <strong>{d.playerName}</strong>
                 <p>{d.playerText}</p>
