@@ -86,6 +86,7 @@ function objectVisualGlyph(code?:string|null){
 
 export default function PlayerPortal({token}:{token:string}){
   const [portal,setPortal]=useState<Portal|null>(null); const [error,setError]=useState(''); const [loading,setLoading]=useState(true); const [tab,setTab]=useState<Tab>(()=>new URLSearchParams(window.location.search).get('tab')==='play'?'actions':'fiche'); const [busy,setBusy]=useState(false); const [flash,setFlash]=useState('');
+  const [voteReceipt,setVoteReceipt]=useState<{title:string;round:number}|null>(null);
   const [introOpen,setIntroOpen]=useState(false);
   const [resultPopup,setResultPopup]=useState<{success:boolean;title:string;body:string}|null>(null);
   async function load(track=true){
@@ -164,6 +165,14 @@ export default function PlayerPortal({token}:{token:string}){
       setBusy(false);
     }
   }
+  // The backend removes submitted ballots from the list of open votes.
+  const pendingVote=portal?.votes?.some((v:any)=>!v.hasVoted);
+  useEffect(()=>{
+    if(!voteReceipt)return;
+    if(pendingVote){setVoteReceipt(null);return;}
+    const timer=window.setTimeout(()=>setVoteReceipt(null),8000);
+    return ()=>window.clearTimeout(timer);
+  },[voteReceipt,pendingVote]);
   if(loading&&!portal)return <main className="playerShell"><section className="playerCard"><h1>Murder Engine</h1><p>Loading your character sheet…</p></section></main>;
   if(error&&!portal)return <main className="playerShell"><section className="playerCard"><p className="eyebrow">MURDER ENGINE</p><h1>Link unavailable</h1><p>This player link is no longer active or valid.</p><small>{error}</small></section></main>;
   if(!portal)return null;
@@ -185,6 +194,9 @@ export default function PlayerPortal({token}:{token:string}){
     {s.rehearsal&&<p className="rehearsalBanner" role="status">{tr(portal,'MODE RÉPÉTITION — Ce lien sert uniquement aux essais.','REHEARSAL — This link is for testing only.')}</p>}<header className="playerHero">{presentation.logo?.source&&<img className="playerScenarioLogo" src={presentation.logo.source} alt={presentation.logo.altText||s.scenarioTitle}/>}<p className="eyebrow">{s.scenarioTitle}</p><h1>{c.name}</h1><p className="playerRole">{c.publicRole||tr(portal,'Personnage','Character')}{c.narrativeAge?` · ${c.narrativeAge}`:''}</p><div className="playerSessionMeta">{isMirador(portal)&&!s.rehearsal ? <><span>Grand Hôtel Mirador</span><span>1958</span></> : <><span>{s.name}</span><span>{niceDate(s.scheduledAt,s.language)}</span>{s.venue&&<span>{s.venue}</span>}</>}</div></header>
     <div className="playerStatusBar"><div><small>{tr(portal,'Vous jouez','You are playing')}</small><strong>{c.name}</strong></div><div className="paPill"><small>{isEnglish(portal)?'AP':'PA'}</small><strong>{pa?.currentValue??'—'}{pa?.maxValue!=null?`/${pa.maxValue}`:''}</strong></div></div>
     {portal.states?.length>0&&<section className="playerStates">{portal.states.map((st:any)=><span key={st.stateExternalId}><b>{st.name}</b>{st.description?` · ${st.description}`:''}</span>)}</section>}
+    {voteReceipt&&!pendingVote&&<p role="status" className="playerFlash">
+      ✓ {voteReceipt.title} · {tr(portal,'Tour','Round')} {voteReceipt.round} · {tr(portal,'Vote enregistré','Vote recorded')}
+    </p>}
     {flash&&<p className="playerFlash">{flash}</p>}{error&&<p className="playerError">{error}</p>}
     {tab==='fiche'&&<PlayerCasinoLinks token={token} sessionId={s.id} language={s.language}/>}
     {tab==='fiche'&&<PlayerSheet count={reading.count} portal={portal} busy={busy} onRead={()=>void act(()=>postJson('/api/player/briefing/read',{token}))}/>}
@@ -227,7 +239,12 @@ export default function PlayerPortal({token}:{token:string}){
       }
 
       return response;
-    }} onVote={(voteExternalId,round,selectedOptionExternalIds)=>act(()=>postJson('/api/player/vote',{token,voteExternalId,round,selectedOptionExternalIds}),tr(portal,'Vote enregistré ✓','Vote recorded ✓'))}/>}
+    }} onVote={async(voteExternalId,round,selectedOptionExternalIds)=>{
+      const vote=portal.votes.find((v:any)=>v.externalId===voteExternalId&&v.round===round);
+      const response=await act(()=>postJson('/api/player/vote',{token,voteExternalId,round,selectedOptionExternalIds}));
+      if(response&&vote)setVoteReceipt({title:vote.title,round});
+      return response;
+    }}/>}
     {tab==='sac'&&<PlayerBag
       key={`${token}:${s.id}:${c.externalId}`}
       portal={portal}
@@ -758,7 +775,7 @@ function PlayerActions({token,portal,busy,onExecute,onRefresh,onVote}:{token:str
 
     {portal.votes?.length>0&&<section className="playPriorityBlock">
       <div className="playPriorityTitle"><span>🗳</span><div><small>{tr(portal,'DÉCISION EN COURS','DECISION IN PROGRESS')}</small><strong>{tr(portal,'Votre vote est attendu','Your vote is required')}</strong></div></div>
-      <PlayerVotes portal={portal} busy={busy} onVote={onVote}/>
+      <PlayerVotes key={JSON.stringify(portal.votes.map((v:any)=>[v.externalId,v.round]))} portal={portal} busy={busy} onVote={onVote}/>
     </section>}
 
     <section className="playerCard playMainCard searchScanCard">
@@ -885,20 +902,20 @@ function PlayerActions({token,portal,busy,onExecute,onRefresh,onVote}:{token:str
       </div>
     </section>}
 
-    <section className="playerCard playMainCard">
+    {characterInteractions.length>0&&<section className="playerCard playMainCard">
       <div className="playerSectionHead"><div><p className="playerSectionKicker">{tr(portal,'INTERAGIR','INTERACT')}</p><h2>{tr(portal,'Agir sur quelqu’un','Act on someone')}</h2><p className="playSectionIntro">{tr(portal,'Choisissez votre action, puis scannez la personne concernée.','Choose your action, then scan the person concerned.')}</p></div><span>{characterInteractions.length}</span></div>
-      {characterInteractions.length===0?<p>{tr(portal,'Aucune action sur un personnage n’est disponible pour le moment.','No character action is currently available.')}</p>:<div className="playActionList">{characterInteractions.map(renderInteraction)}</div>}
-    </section>
+      <div className="playActionList">{characterInteractions.map(renderInteraction)}</div>
+    </section>}
 
     {otherInteractions.length>0&&<section className="playerCard playMainCard">
       <div className="playerSectionHead"><div><p className="playerSectionKicker">{tr(portal,'AUTRES POSSIBILITÉS','OTHER OPTIONS')}</p><h2>{tr(portal,'Autres actions','Other actions')}</h2></div><span>{otherInteractions.length}</span></div>
       <div className="playActionList">{otherInteractions.map(renderInteraction)}</div>
     </section>}
 
-    <details className="playerCard playSkillsDetails">
+    {portal.abilities?.length>0&&<details className="playerCard playSkillsDetails">
       <summary><span>🎯 {tr(portal,'Mes compétences','My skills')}</span><small>{portal.abilities?.length??0}</small></summary>
-      {!portal.abilities?.length?<p>{tr(portal,'Aucune compétence particulière n’est renseignée.','No special skill is provided.')}</p>:<div className="abilityGrid playAbilityGrid">{portal.abilities.map((a:any)=><article className="abilityCard" key={a.externalId}><div><strong>{a.name}</strong><span>{tr(portal,'Niveau','Level')} {a.level}</span></div>{a.description&&<p>{a.description}</p>}</article>)}</div>}
-    </details>
+      <div className="abilityGrid playAbilityGrid">{portal.abilities.map((a:any)=><article className="abilityCard" key={a.externalId}><div><strong>{a.name}</strong><span>{tr(portal,'Niveau','Level')} {a.level}</span></div>{a.description&&<p>{a.description}</p>}</article>)}</div>
+    </details>}
 
     {scannerOpen&&
       <QrLocationScanner
@@ -1283,7 +1300,7 @@ function PlayerBag({
 
 function PlayerVotes({portal,busy,onVote}:{portal:Portal;busy:boolean;onVote:(id:string,round:number,selected:string[])=>Promise<any>|void}){
   const [choice,setChoice]=useState<Record<string,string>>({});
-  const [confirmation,setConfirmation]=useState<{title:string;body:string}|null>(null);
+  const [confirmation,setConfirmation]=useState<{key:string;title:string;body:string}|null>(null);
 
   function voteChoiceKey(v:any){
     return `${v.externalId}:${v.round}`;
@@ -1337,10 +1354,11 @@ function PlayerVotes({portal,busy,onVote}:{portal:Portal;busy:boolean;onVote:(id
       /(accus|coupable|meurtr|assassin)/.test(text);
 
     setConfirmation({
-      title:
+      key:voteChoiceKey(v),
+      title:v.title+' · '+(
         accusation
           ? tr(portal,'Accusation enregistrée','Accusation recorded')
-          : tr(portal,'Vote enregistré','Vote recorded'),
+          : tr(portal,'Vote enregistré','Vote recorded')),
 
       body:
         accusation
@@ -1424,7 +1442,7 @@ function PlayerVotes({portal,busy,onVote}:{portal:Portal;busy:boolean;onVote:(id
       }
     </section>
 
-    {confirmation&&
+    {confirmation&&portal.votes.some((v:any)=>voteChoiceKey(v)===confirmation.key)&&
       <div
         className="qrScannerOverlay"
         role="dialog"
