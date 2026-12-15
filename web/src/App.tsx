@@ -1,7 +1,7 @@
 import OrganizerGate from './OrganizerGate';
 import SessionLicensePanel, { type SessionAccess } from './SessionLicensePanel';
 import { organizerFetch } from './organizer-api';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import PlayerPortal from './PlayerPortal';
 import {CasinoTable,CasinoAdmin} from './Casino';
 import LocationScan from './LocationScan';
@@ -423,7 +423,13 @@ function EngineApp({isAdmin}: {isAdmin: boolean}) {
     try {
       await postJson('/api/sessions/runtime/initialize',{sessionId:session.id});
       await openSession(session.id); await loadSessions();
-    } catch (e) { setSessionError(e instanceof Error ? e.message : String(e)); }
+    } catch (e) {
+      const message=e instanceof Error?e.message:String(e);
+      if(message.includes('SESSION_INCARNATIONS_NOT_FROZEN')){
+        await openSession(session.id);
+        setSessionError('Les fiches ont changé. Vérifie le casting et fige les fiches dans Préparer avant de relancer l’initialisation.');
+      }else setSessionError(message);
+    }
     finally { setRuntimeLoading(false); }
   }
   async function configurePlayerLinks(enabled:boolean) {
@@ -758,6 +764,7 @@ function OrganizerFold({
 }
 
 function SessionsView(props:{delegated?:boolean;mode?:SessionAccess['mode'];sessions:SessionSummary[];session:SessionDetail|null;runtime:RuntimeState|null;runtimeLoading:boolean;live:LiveDashboard|null;liveLoading:boolean;loading:boolean;error:string;onReload:()=>void;onOpen:(id:string)=>void;onBack:()=>void;onAddParticipant:(input:{displayName:string;email:string;ageBracket:string;genderPreference:string;desiredInvolvement:string;notes?:string})=>Promise<void>;onCast:(participantId:string,characterExternalId:string|null)=>void;onStatus:(status:string)=>void;onUpdateDetails:(input:{name:string;scheduledAt:string;venue:string;language:string})=>Promise<void>;onArchive:(archived:boolean)=>void;onPurge:(sessionId:string,name:string)=>void;onInitializeRuntime:()=>void;onPlayerAccess:(enabled:boolean)=>void;onPlayerMessage:(input:{characterExternalId:string;title:string;body:string;priority?:string})=>Promise<void>;onLiveControl:(action:string)=>void;onLiveResource:(characterExternalId:string,resourceExternalId:string,value:number,mode:'DELTA'|'SET')=>void;onLiveState:(characterExternalId:string,stateExternalId:string,action:'APPLY'|'REMOVE')=>void;onLiveEvent:(eventExternalId:string,status:'PENDING'|'DONE'|'SKIPPED')=>void;onBusinessDeal:(dealId:string)=>void;onInteractionMutation:()=>void}) {
+  const sheets=useSessionSheets(props.session,Boolean(props.delegated));
   const [workspace,setWorkspace]=useState('prepare');
   useEffect(()=>{setWorkspace(props.session?.runtimeInitializedAt?'live':'prepare');},[props.session?.id]);
   const sections=[['live','Animer & suivre','Monitoring & actions en cours'],['communication','Messages & liens','Messages MJ & fiches joueurs'],['people','Personnages & joueurs','Histoires & casting'],['casino','Casino','Tables, réglages & QR'],['prepare','Préparer','Installation & documents'],['settings','Réglages','Session & archivage']];
@@ -800,7 +807,7 @@ function SessionsView(props:{delegated?:boolean;mode?:SessionAccess['mode'];sess
       subtitle="Casting, vérifications et mise en état prête"
       defaultOpen={!liveMode&&!s.runtimeInitializedAt}
     >
-      <SessionPreparationPanel session={s} onApplied={()=>props.onOpen(s.id)} onMarkReady={()=>props.onStatus('READY')}/>
+      <SessionPreparationPanel sheets={sheets} session={s} onApplied={()=>props.onOpen(s.id)} onMarkReady={()=>props.onStatus('READY')}/>
     </OrganizerFold>}
 
     {!props.delegated&&<>
@@ -866,7 +873,7 @@ function SessionsView(props:{delegated?:boolean;mode?:SessionAccess['mode'];sess
       title="État pré-live"
       subtitle={statusLabel(s.status)}
       defaultOpen={false}
-    ><section className="card sessionState"><div><p className="eyebrow">ÉTAT PRÉ-LIVE</p><h3>{statusLabel(s.status)}</h3><p>DRAFT = préparation · CASTING = attribution en cours · READY = distribution verrouillée et prête pour le briefing.</p></div><div className="statusButtons">{['DRAFT','CASTING','READY'].map(st=><button key={st} disabled={Boolean(s.runtimeInitializedAt)&&st!=='READY'} className={s.status===st?'active':''} onClick={()=>props.onStatus(st)}>{statusLabel(st)}</button>)}</div></section></OrganizerFold>}
+    ><section className="card sessionState"><div><p className="eyebrow">ÉTAT PRÉ-LIVE</p><h3>{statusLabel(s.status)}</h3><p>DRAFT = préparation · CASTING = attribution en cours · READY = distribution verrouillée et prête pour le briefing.</p></div><div className="statusButtons">{['DRAFT','CASTING','READY'].map(st=><button key={st} disabled={s.runtimeInitializedAt?st!=='READY':st==='READY'&&!sheets.ready} className={s.status===st?'active':''} onClick={()=>props.onStatus(st)}>{statusLabel(st)}</button>)}</div></section></OrganizerFold>}
     <OrganizerFold
       sessionId={s.id}
       id="gm-pack" hidden={workspace!=='prepare'}
@@ -903,7 +910,7 @@ function SessionsView(props:{delegated?:boolean;mode?:SessionAccess['mode'];sess
     </OrganizerFold>
 
     {!props.delegated&&<>
-    <div hidden={workspace!=='people'}><SessionIncarnationsPanel session={s}/></div>
+    <div hidden={workspace!=='people'}><SessionIncarnationsPanel sheets={sheets} session={s}/></div>
     </>}
 
     {!props.delegated&&<>
@@ -914,7 +921,7 @@ function SessionsView(props:{delegated?:boolean;mode?:SessionAccess['mode'];sess
       subtitle="Ressources, objectifs, connaissances et objets"
       defaultOpen={!liveMode&&!s.runtimeInitializedAt}
     >
-      <RuntimePanel session={s} runtime={props.runtime} loading={props.runtimeLoading} onInitialize={props.onInitializeRuntime}/>
+      <RuntimePanel sheets={sheets} session={s} runtime={props.runtime} loading={props.runtimeLoading} onInitialize={props.onInitializeRuntime}/>
     </OrganizerFold>
     </>}
 
@@ -1077,78 +1084,70 @@ function EditSessionPanel({session,onSave}:{session:SessionDetail;onSave:(input:
 }
 
 
-function SessionIncarnationsPanel({
-  session
-}:{
-  session:SessionDetail
-}){
-  const [search,setSearch]=useState('');
-  const [data,setData]=useState<any|null>(null);
-  const [loading,setLoading]=useState(true);
+type SessionSheets=ReturnType<typeof useSessionSheets>;
+
+function useSessionSheets(session:SessionDetail|null,delegated:boolean){
+  const [data,setData]=useState<{session:SessionDetail;rows:any[]}|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
+  const request=useRef(0);
 
   async function load(){
-    setLoading(true);
+    if(!session||delegated)return;
+    const id=++request.current;
     setError('');
-
     try{
-      const r=await fetchJson<any>(
+      const response=await fetchJson<{incarnations:any[]}>(
         `/api/sessions/incarnations?sessionId=${encodeURIComponent(session.id)}`
       );
-
-      setData(r);
-
+      if(id===request.current)setData({session,rows:response.incarnations??[]});
     }catch(e){
-      setError(
-        e instanceof Error
-          ? e.message
-          : String(e)
-      );
-
-    }finally{
-      setLoading(false);
+      if(id===request.current){
+        setData(null);
+        setError(e instanceof Error?e.message:String(e));
+      }
     }
   }
 
   useEffect(()=>{
+    setError('');
     void load();
-  },[
-    session.id,
-    session.counts.assigned
-  ]);
+    return ()=>{request.current++};
+  },[session,delegated]);
+
+  const cast=session?.participants.filter(p=>p.active!==false&&p.characterExternalId)??[];
+  const rows=delegated
+    ? cast.map(p=>({participantId:p.id,frozen:Boolean(p.characterSnapshotAt)}))
+    : data?.session===session?data?.rows??[]:[];
+  const loading=!delegated&&data?.session!==session&&!error;
+  const frozenIds=new Set(rows.filter(r=>r.frozen).map(r=>r.participantId));
+  const frozen=cast.filter(p=>frozenIds.has(p.id)).length;
+  const total=session?.counts.participants??0;
+  const complete=total>0&&cast.length===total;
+  const ready=complete&&frozen===total&&!loading&&!busy;
+  const detail=loading?'Vérification des fiches…':`${frozen}/${total} fiches figées.`;
 
   async function freezeAll(){
-    if(
-      !window.confirm(
-        'Figer toutes les fiches actuellement non figées pour cette session ?'
-      )
-    ) return;
-
+    if(!session||busy||loading||!window.confirm('Figer toutes les fiches actuellement non figées pour cette session ?'))return false;
     setBusy(true);
     setError('');
-
     try{
-      await postJson(
-        '/api/sessions/incarnations/freeze',
-        {sessionId:session.id}
-      );
-
+      await postJson('/api/sessions/incarnations/freeze',{sessionId:session.id});
       await load();
-
+      return true;
     }catch(e){
-      setError(
-        e instanceof Error
-          ? e.message
-          : String(e)
-      );
-
+      setError(e instanceof Error?e.message:String(e));
+      return false;
     }finally{
       setBusy(false);
     }
   }
+  return {rows,loading,busy,error,load,freezeAll,ready,complete,detail,delegated};
+}
 
-  const rows=data?.incarnations??[];
+function SessionIncarnationsPanel({session,sheets}:{session:SessionDetail;sheets:SessionSheets}){
+  const [search,setSearch]=useState('');
+  const {rows,loading,busy,error,load,freezeAll,ready}=sheets;
   const normalize=(value:string)=>value.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
   const filteredRows=rows.filter((row:any)=>normalize([row.characterDisplayName,row.participantDisplayName,row.resolved?.character?.name,row.resolved?.character?.publicRole].filter(Boolean).join(' ')).includes(normalize(search.trim())));
 
@@ -1170,7 +1169,7 @@ function SessionIncarnationsPanel({
       <button
         className="secondary"
         disabled={
-          busy ||
+          busy || ready || loading ||
           rows.length===0 ||
           session.status==='ARCHIVED'
         }
@@ -1190,7 +1189,7 @@ function SessionIncarnationsPanel({
 
     <label className="orgaCharacterSearch">Trouver un personnage ou un joueur<input type="search" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Nom, personnage ou rôle…"/></label>
     {rows.length>0&&<p className="microNote" role="status">{filteredRows.length} fiche(s){search?' correspondant à la recherche':''}</p>}
-    {loading&&!data
+    {loading&&!rows.length
       ? <p className="microNote">
           Chargement des incarnations…
         </p>
@@ -1674,12 +1673,12 @@ function SessionIncarnationEditor({
 }
 
 
-function RuntimePanel({session,runtime,loading,onInitialize}:{session:SessionDetail;runtime:RuntimeState|null;loading:boolean;onInitialize:()=>void}) {
+function RuntimePanel({session,runtime,loading,onInitialize,sheets}:{sheets:SessionSheets;session:SessionDetail;runtime:RuntimeState|null;loading:boolean;onInitialize:()=>void}) {
   const ready=session.status==='READY' && session.counts.participants>0 && session.counts.unassignedParticipants===0;
   const initialized=Boolean(runtime?.initialized || session.runtimeInitializedAt);
 
   const incarnationReady=
-    (runtime as any)?.incarnationReady!==false;
+    sheets.ready;
 
   const resourceName=(id:string)=>({RES_PA:'PA',RES_CASH:'Cash',RES_BANK:'Banque',RES_INFLUENCE:'Influence'} as Record<string,string>)[id]??id.replace(/^RES_/, '');
   return <section className="card runtimePanel"><div className="runtimeHead"><div><p className="eyebrow">RUNTIME DE SESSION</p><h3>{initialized?'État joueur initialisé':'Préparer les états de jeu'}</h3><p>Crée les copies vivantes des personnages : ressources, objectifs, connaissances et objets de cette partie.</p></div>{!initialized&&<button disabled={
@@ -1695,10 +1694,7 @@ function RuntimePanel({session,runtime,loading,onInitialize}:{session:SessionDet
       <div className="runtimeWarning">
         <strong>Fiches personnages à figer</strong>
         <p>
-          {(runtime as any).incarnationFrozenCount??0}/
-          {(runtime as any).incarnationTotal??0} fiche(s)
-          sont figées. Fige toutes les incarnations avant
-          d'initialiser le runtime.
+          {sheets.detail} Ouvre la préparation de la session pour vérifier et figer les fiches.
         </p>
       </div>
     }
@@ -1847,15 +1843,19 @@ function InteractionPanel({session,running,onMutated}:{session:SessionDetail;run
   const needsTarget=interaction&&interaction.targetType!=='NONE';
   const costBlocked=Boolean(interaction?.costValue&&interaction.currentCostResourceValue!=null&&interaction.currentCostResourceValue<interaction.costValue);
   const executeBlocked=!running||!dashboard?.sourceReady||!actor||!interaction||Boolean(needsTarget&&!targetId)||interaction.cooldownRemainingSeconds>0||costBlocked||busy;
+  const circulation=(clue:InteractionClue)=>{
+    const count=clue.discoveredBy.length;
+    return count===0?'Inédit · 0 joueur':`${count} joueur${count>1?'s':''}`;
+  };
   const eligibleClues=(dashboard?.clues??[]).filter(c=>!c.discoveredBy.includes(actorId)).filter(c=>{
     if(!result?.success)return false;
     if(result.targetType==='LOCATION'&&result.targetExternalId)return c.locationExternalId===result.targetExternalId;
     if(result.targetType==='OBJECT'&&result.targetExternalId)return c.objectExternalId===result.targetExternalId;
     return true;
-  });
-  useEffect(()=>{if(eligibleClues.length&&!eligibleClues.some(c=>c.externalId===clueId))setClueId(eligibleClues[0].externalId); if(!eligibleClues.length)setClueId('')},[result?.interactionExternalId,result?.targetExternalId,actorId,dashboard?.discoveries.length]);
+  }).sort((a,b)=>a.discoveredBy.length-b.discoveredBy.length);
+  useEffect(()=>{if(eligibleClues.length&&!eligibleClues.some(c=>c.externalId===clueId))setClueId(eligibleClues[0].externalId); if(!eligibleClues.length)setClueId('')},[result,actorId,dashboard]);
 
-  async function execute(){if(!interaction||!actor)return;setBusy(true);setError('');try{const r=await postJson<{ok:boolean;result:InteractionResult}>('/api/sessions/interactions/execute',{sessionId:session.id,actorCharacterExternalId:actorId,interactionExternalId:interaction.externalId,targetExternalId:targetId||null,gmOutcome:interaction.resolution==='GM'?gmOutcome:null,note});setResult(r.result);await load();onMutated();}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);} }
+  async function execute(){if(!interaction||!actor)return;setBusy(true);setError('');try{const r=await postJson<{ok:boolean;result:InteractionResult}>('/api/sessions/interactions/execute',{sessionId:session.id,actorCharacterExternalId:actorId,interactionExternalId:interaction.externalId,targetExternalId:targetId||null,gmOutcome:interaction.resolution==='GM'?gmOutcome:null,note});setClueId('');setResult(r.result);await load();onMutated();}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);} }
   async function reveal(){if(!clueId||!actorId)return;setBusy(true);setError('');try{await postJson('/api/sessions/interactions/clue',{sessionId:session.id,characterExternalId:actorId,clueExternalId:clueId,sourceInteractionExternalId:result?.interactionExternalId??null,sourceRef:result?.targetExternalId??null});await load();onMutated();}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);} }
   async function transfer(){
     if(!objectId||!holder)return;
@@ -1883,6 +1883,16 @@ function InteractionPanel({session,running,onMutated}:{session:SessionDetail;run
   return <section className="card interactionPanel">
     <div className="paneHead"><div><p className="eyebrow">MÉCANIQUES · V0.8</p><h3>Actions, fouilles & objets</h3><p>Le moteur vérifie PA, capacités, cooldowns et jets ; le MJ conserve le contrôle de la fiction et des indices remis.</p></div><span>{dashboard?.uses.length??0} action(s)</span></div>
     {!dashboard?.sourceReady&&<div className="runtimeWarning"><strong>Données d’interaction à enrichir</strong><p>Réimporte une fois le MASTER après la V0.8 pour charger capacités, interactions et lieux.</p></div>}
+    {dashboard&&dashboard.clues.length>0&&<details className="locationQrPanel">
+      <summary>Suivi des indices · {dashboard.clues.filter(c=>!c.discoveredBy.length).length} sur {dashboard.clues.length} encore inédits</summary>
+      <p>Nombre de joueurs ayant reçu chaque indice dans l’application. Les échanges oraux ne sont pas comptés.</p>
+      <button className="secondary" disabled={loading||busy} onClick={()=>void load()}>Actualiser les indices</button>
+      <ul>{[...dashboard.clues].sort((a,b)=>a.discoveredBy.length-b.discoveredBy.length).map(c=>
+        <li key={c.externalId}>
+          {!c.discoveredBy.length?<strong>{circulation(c)}</strong>:circulation(c)} · {c.major?'★ ':''}{c.playerName}
+          {c.locationExternalId&&` — ${dashboard.locations.find(l=>l.externalId===c.locationExternalId)?.name??c.locationExternalId}`}
+        </li>)}</ul>
+    </details>}
     {dashboard?.locations?.length?<details className="locationQrPanel"><summary>QR des lieux · V1.1 <span>{dashboard.locations.length}</span></summary><p className="microNote">QR statiques : imprime-les une fois. Le téléphone identifie le joueur grâce à son lien personnel déjà ouvert.</p><div className="locationQrGrid">{dashboard.locations.map(loc=>{const url=`${window.location.origin}/scan/${encodeURIComponent(loc.externalId)}`;return <article className="locationQrCard" key={loc.externalId}><QRCodeSVG value={url} size={116} level="M" includeMargin/><div><strong>{loc.name}</strong><small>{loc.externalId}</small><input readOnly value={url}/><button className="secondary" onClick={()=>void navigator.clipboard.writeText(url)}>Copier le lien</button></div></article>})}</div><button className="secondary qrPrintButton" onClick={()=>window.print()}>Imprimer les QR</button></details>:null}
     {dashboard?.actors?.length?<details className="locationQrPanel characterQrPanel"><summary>QR personnages · V1.5 <span>{dashboard.actors.length}</span></summary><p className="microNote">Un seul QR statique par personnage. Le même code sert aux interactions DIRECTES (présenté par la cible) et DISCRÈTES (copie disponible chez le MJ). Le QR identifie uniquement la cible.</p><div className="locationQrGrid">{dashboard.actors.map(a=>{const url=`${window.location.origin}/scan/character/${encodeURIComponent(a.characterExternalId)}`;return <article className="locationQrCard" key={a.characterExternalId}><QRCodeSVG value={url} size={116} level="M" includeMargin/><div><strong>{a.characterName}</strong><small>{a.publicRole||a.participantName}</small><input readOnly value={url}/><button className="secondary" onClick={()=>void navigator.clipboard.writeText(url)}>Copier le lien</button></div></article>})}</div><button className="secondary qrPrintButton" onClick={()=>window.print()}>Imprimer les QR personnages</button></details>:null}
     {error&&<p className="errorbox">{error}</p>}
@@ -1899,7 +1909,7 @@ function InteractionPanel({session,running,onMutated}:{session:SessionDetail;run
         <button disabled={executeBlocked} onClick={()=>void execute()}>{busy?'Résolution…':'Résoudre l’action'}</button>
         {costBlocked&&<p className="microNote dangerText">Ressource insuffisante pour cette action.</p>}
         {result&&<div className={`interactionResult ${result.success?'success':'failure'}`}><strong>{result.success?'SUCCÈS ✓':'ÉCHEC ✕'}</strong><span>{result.interactionName}</span>{result.actorRoll&&<small>Jet : {result.actorRoll.rolls.join(' + ')}{result.actorTotal!=null?` → total ${result.actorTotal}`:''}{result.targetTotal!=null?` / seuil ${result.targetTotal}`:''}</small>}{result.cost&&<small>Coût : −{result.cost.value} {result.cost.resourceExternalId.replace('RES_','')} · reste {result.cost.remaining}</small>}</div>}
-        {result?.success&&<div className="clueReveal"><h4>Remettre un indice</h4>{eligibleClues.length===0?<p className="microNote">Aucun indice non découvert ne correspond automatiquement à cette cible.</p>:<><select value={clueId} onChange={e=>setClueId(e.target.value)}>{eligibleClues.map(c=><option key={c.externalId} value={c.externalId}>{c.major?'★ ':''}{c.playerName}{c.locationExternalId?` · ${c.locationExternalId}`:''}</option>)}</select><button className="secondary" disabled={busy||!clueId} onClick={()=>void reveal()}>Révéler au joueur</button>{clueId&&<p className="cluePreview">{eligibleClues.find(c=>c.externalId===clueId)?.playerText}</p>}</>}</div>}
+        {result?.success&&<div className="clueReveal"><h4>Remettre un indice</h4>{eligibleClues.length===0?<p className="microNote">Aucun indice non découvert ne correspond automatiquement à cette cible.</p>:<><select aria-label="Indice à remettre" value={clueId} onChange={e=>setClueId(e.target.value)}>{eligibleClues.map(c=><option key={c.externalId} value={c.externalId}>{circulation(c)} · {c.major?'★ ':''}{c.playerName}{c.locationExternalId?` · ${c.locationExternalId}`:''}</option>)}</select><button className="secondary" disabled={busy||!clueId} onClick={()=>void reveal()}>Révéler au joueur</button>{clueId&&<p className="cluePreview">{eligibleClues.find(c=>c.externalId===clueId)?.playerText}</p>}</>}</div>}
       </div>
       <div className="objectWorkbench">
         <h4>Objets en jeu</h4>
@@ -2154,16 +2164,35 @@ function AddParticipantForm({onAdd}:{onAdd:(input:{displayName:string;email:stri
   return <section className="card participantForm"><div><p className="eyebrow">PARTICIPANTS</p><h3>Ajouter un joueur</h3><p>Ces préférences alimentent la proposition de casting V1.6. Elles restent indicatives : le MJ garde la décision finale.</p></div><div className="formGrid participantFields"><label>Prénom / nom<input value={name} onChange={e=>setName(e.target.value)} placeholder="Gaël…"/></label><label>E-mail <span>(obligatoire)</span><input required type="email" value={email} onChange={e=>setEmail(e.target.value)}/></label><label>Tranche d’âge <span>(facultatif)</span><select value={ageBracket} onChange={e=>setAgeBracket(e.target.value)}><option value="">Non renseigné</option><option value="MOINS_18">Moins de 18 ans</option><option value="18_25">18–25 ans</option><option value="26_40">26–40 ans</option><option value="41_60">41–60 ans</option><option value="60_PLUS">60 ans et +</option></select></label><label>Préférence personnage<select value={genderPreference} onChange={e=>setGenderPreference(e.target.value)}><option value="SANS_PREFERENCE">Aucune préférence</option><option value="FEMININ">Plutôt féminin</option><option value="MASCULIN">Plutôt masculin</option><option value="A_DISCUTER">À discuter</option></select></label><label>Implication souhaitée<select value={level} onChange={e=>setLevel(e.target.value)}><option value="TRANQUILLE">Tranquille</option><option value="ACTIF">Actif</option><option value="TRES_IMPLIQUE">Très impliqué</option><option value="PREMIER_ROLE">Premier rôle</option></select></label></div><button disabled={!name.trim()||!isValidEmail(email)||busy} onClick={async()=>{setBusy(true);try{await onAdd({displayName:name,email,ageBracket,genderPreference,desiredInvolvement:level});setName('');setEmail('');setAgeBracket('');setGenderPreference('SANS_PREFERENCE');}finally{setBusy(false);}}}>{busy?'Ajout…':'Ajouter'}</button></section>;
 }
 
-function SessionPreparationPanel({session,onApplied,onMarkReady}:{session:SessionDetail;onApplied:()=>void;onMarkReady:()=>void}) {
+function SessionPreparationPanel({session,onApplied,onMarkReady,sheets}:{sheets:SessionSheets;session:SessionDetail;onApplied:()=>void;onMarkReady:()=>void}) {
   const [setup,setSetup]=useState<SessionSetup|null>(null); const [loading,setLoading]=useState(true); const [busy,setBusy]=useState(false); const [error,setError]=useState(''); const [open,setOpen]=useState(true);
   async function load(){setLoading(true);setError('');try{const r=await fetchJson<{ok:boolean;setup:SessionSetup}>(`/api/sessions/setup?sessionId=${encodeURIComponent(session.id)}`);setSetup(r.setup);}catch(e){setError(e instanceof Error?e.message:String(e));setSetup(null);}finally{setLoading(false);}}
-  useEffect(()=>{void load()},[session.id,session.counts.participants,session.counts.assigned,session.status]);
+  useEffect(()=>{void load()},[session.id,session.counts.participants,session.counts.assigned,session.status,session.runtimeInitializedAt]);
   async function apply(){if(!setup?.proposal.assignments.length)return;if(!window.confirm(`Appliquer ${setup.proposal.assignments.length} attribution(s) proposées ? Tu pourras encore les modifier manuellement ensuite.`))return;setBusy(true);setError('');try{await postJson('/api/sessions/casting/apply',{sessionId:session.id,assignments:setup.proposal.assignments.map(x=>({participantId:x.participantId,characterExternalId:x.characterExternalId}))});onApplied();}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}}
-  return <section className="card setupAssistant"><div className="paneHead"><div><p className="eyebrow">ASSISTANT DE PRÉPARATION · V1.6</p><h3>Session {setup?.preparation.progress===100?'prête pour validation':'en préparation'}</h3><p>Contrôle du groupe, qualité des profils et proposition de casting. Le MJ garde toujours la main.</p></div><div className="setupScore"><strong>{setup?.preparation.progress??0}%</strong><button className="secondary mini" onClick={()=>setOpen(v=>!v)}>{open?'Réduire':'Ouvrir'}</button></div></div>
-    {error&&<p className="errorbox">{error}</p>}{loading&&!setup?<p className="microNote">Analyse de la session…</p>:open&&setup&&<><div className="setupSteps">{setup.preparation.steps.map(step=><div key={step.id} className={`setupStep ${step.ready?'done':'todo'}`}><span>{step.ready?'✓':'•'}</span><div><strong>{step.label}</strong><small>{step.detail}</small></div></div>)}</div>
+  const steps=(setup?.preparation.steps??[]).map(step=>{
+    if(step.id==='READY'&&session.runtimeInitializedAt)return {...step,ready:true,detail:'Préparation validée'};
+    if(step.id==='READY'&&!sheets.ready)return {...step,ready:false,detail:'Figer les fiches avant validation'};
+    return step;
+  });
+  const index=steps.findIndex(step=>step.id==='READY');
+  steps.splice(index<0?steps.length:index,0,{
+    id:'SHEETS',label:'Fiches personnages figées',ready:sheets.ready,detail:sheets.detail
+  });
+  const progress=setup?Math.floor(100*steps.filter(step=>step.ready).length/steps.length):0;
+  return <section className="card setupAssistant"><div className="paneHead"><div><p className="eyebrow">ASSISTANT DE PRÉPARATION · V1.6</p><h3>Session {progress===100?'initialisée':'en préparation'}</h3><p>Contrôle du groupe, qualité des profils et proposition de casting. Le MJ garde toujours la main.</p></div><div className="setupScore"><strong>{progress}%</strong><button className="secondary mini" onClick={()=>setOpen(v=>!v)}>{open?'Réduire':'Ouvrir'}</button></div></div>
+    {error&&<p className="errorbox">{error}</p>}{loading&&!setup?<p className="microNote">Analyse de la session…</p>:open&&setup&&<><div className="setupSteps">{steps.map(step=><div key={step.id} className={`setupStep ${step.ready?'done':'todo'}`}><span>{step.ready?'✓':'•'}</span><div><strong>{step.label}</strong><small>{step.detail}</small></div></div>)}</div>
+      {!session.runtimeInitializedAt&&!sheets.ready&&<>
+        {sheets.error&&<div role="alert">{sheets.error} <button onClick={()=>void sheets.load()}>Réessayer</button></div>}
+        {sheets.complete&&!sheets.loading&&<div className="readyCallout">
+          <p>Vérifie les personnages avant de figer leurs fiches pour cette partie.</p>
+          <button disabled={sheets.busy||!setup.preparation.allAssigned} onClick={async()=>{
+            if(await sheets.freezeAll()&&sheets.delegated)onApplied();
+          }}>{sheets.busy?'Enregistrement…':'Figer les fiches'}</button>
+        </div>}
+      </>}
       {setup.proposal.assignments.length>0&&<div className="castingProposal"><div className="paneHead compact"><div><p className="eyebrow">PROPOSITION DE CASTING</p><h4>{setup.proposal.assignments.length} attribution(s) suggérée(s)</h4></div><button disabled={busy||Boolean(session.runtimeInitializedAt)} onClick={()=>void apply()}>{busy?'Application…':'Appliquer la proposition'}</button></div><p className="microNote">Aide fonctionnelle uniquement : les rôles déjà attribués ne sont jamais modifiés et tu peux retoucher le casting ensuite.</p><div className="proposalRows">{setup.proposal.assignments.map(a=><div className="proposalRow" key={a.participantId}><div><strong>{a.participantName}</strong><small>{a.reasons.join(' · ')}</small></div><span>→</span><div><strong>{a.characterName}</strong><small>{a.publicRole||a.characterExternalId}</small></div><em className={`confidence ${a.confidence.toLowerCase()}`}>{a.confidence==='HAUTE'?'forte compatibilité':a.confidence==='MOYENNE'?'compatibilité correcte':'à vérifier'}</em></div>)}</div></div>}
       {setup.proposal.assignments.length===0&&!setup.preparation.allAssigned&&<p className="empty">Aucune proposition disponible : vérifie le nombre de participants et les rôles libres.</p>}
-      {setup.preparation.canMarkReady&&session.status!=='READY'&&<div className="readyCallout"><div><strong>Casting complet</strong><p>Le groupe et les profils sont cohérents. Tu peux maintenant marquer la session « Prête ».</p></div><button onClick={onMarkReady}>Marquer prête</button></div>}
+      {sheets.ready&&setup.preparation.canMarkReady&&session.status!=='READY'&&<div className="readyCallout"><div><strong>Casting complet</strong><p>Le groupe et les profils sont cohérents. Tu peux maintenant marquer la session « Prête ».</p></div><button onClick={onMarkReady}>Marquer prête</button></div>}
     </>}</section>;
 }
 
