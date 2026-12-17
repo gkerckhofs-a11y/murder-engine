@@ -62,6 +62,9 @@ jobs:
           if ! git diff --quiet "$PREVIOUS_SHA" HEAD -- functions/src/casino functions/src/index.mjs; then
             firebase deploy --project "$FIREBASE_PROJECT_ID" --only functions:getPublicPlayerCasinoTable,functions:executePublicPlayerCasinoAction,functions:manageSessionCasinoView --non-interactive
           fi
+          if ! git diff --quiet "$PREVIOUS_SHA" HEAD -- functions/src/player.mjs functions/src/location-search.mjs functions/src/tribute*.mjs; then
+            firebase deploy --project "$FIREBASE_PROJECT_ID" --only functions:getPublicPlayerPortal,functions:executePublicPlayerInteraction,functions:executePublicPlayerLocationAction,functions:examinePublicPlayerDocument --non-interactive
+          fi
       - name: Deploy interface
         if: github.ref == 'refs/heads/deploy/organizer-hosting'
         env:
