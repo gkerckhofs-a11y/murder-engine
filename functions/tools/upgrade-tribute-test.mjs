@@ -3,6 +3,7 @@ import {getDataConnect} from 'firebase-admin/data-connect';
 import {isDeepStrictEqual} from 'node:util';
 import {__playerOps,getPlayerPortal} from '../src/player.mjs';
 import {checkTribute} from './check-tribute.mjs';
+import {canonicalSessionId} from '../src/session-access.mjs';
 import {SESSION_LOCK} from '../src/vote-storage.mjs';
 
 const projectId='murder-engine-ludificateur';
@@ -30,7 +31,10 @@ const snapshot=async()=>{
  }`,{name,newId});
  check(data.gameSessions.length===1,'Ambiguous session');
  const s=data.gameSessions[0],v=data.scenarioVersion;
- check(s.status==='PAUSED'&&s.runtimeInitializedAt&&[oldId,newId].includes(s.scenarioVersion.id),'Unexpected session state');
+ check(s.status==='PAUSED','Session no longer paused');
+ check(s.runtimeInitializedAt,'Session not initialized');
+ check([oldId,newId].includes(canonicalSessionId(s.scenarioVersion.id)),'Unexpected version');
+ console.log('PASS session version and status');
  check(v?.versionLabel==='0.8.0'&&v.skinId==='FUTURISTIC'&&v.scenario.id===s.scenarioVersion.scenario.id,'Unexpected master');
  const ps=s.sessionParticipants_on_gameSession;
  check(ps.length===8&&ps.every(p=>p.active&&p.playerAccessEnabled&&p.playerAccessToken),'Check player links');
@@ -43,7 +47,7 @@ console.log('PASS paused test, eight active players',runtime.sessionVotes.length
 const source=await read(__playerOps.PLAYER_SOURCE_QUERY,{versionId:newId,pageOffset:0,pageLimit:200});
 check(source.abilities.length===8&&source.abilityAssignments.length===8&&source.documentAnalysisDefinitions.length===12,'Incomplete abilities');
 await checkTribute({...s,scenarioVersion:v},source,runtime);
-if(s.scenarioVersion.id===oldId){
+if(canonicalSessionId(s.scenarioVersion.id)===oldId){
  const result=await db.executeGraphql(`mutation UpgradeTributeTest($sessionId:UUID!,$name:String!,$oldId:UUID!,$newId:UUID!) @transaction {
    ${SESSION_LOCK}
    guard:query @check(expr:"response.guard.gameSession.status == 'PAUSED' && response.guard.gameSession.name == vars.name && response.guard.gameSession.scenarioVersionId == vars.oldId",message:"SESSION_CHANGED") @redact {
@@ -54,11 +58,15 @@ if(s.scenarioVersion.id===oldId){
  check(!result.errors?.length,'Switch failed');
 }
 const after=await snapshot();
-check(after.s.id===s.id&&after.s.scenarioVersion.id===newId,'Version mismatch');
+check(after.s.id===s.id&&canonicalSessionId(after.s.scenarioVersion.id)===newId,'Version mismatch');
 check(isDeepStrictEqual(after.ps,ps)&&isDeepStrictEqual(after.runtime,runtime),'Runtime changed');
 console.log('PASS 0.8.0, unchanged links, inventories, resources, searches and votes');
 for(const p of ps){
  const portal=await getPlayerPortal(p.playerAccessToken,{trackOpen:false});
+ const http=await fetch('https://murder-engine-ludificateur.web.app/api/player/portal?'+new URLSearchParams({token:p.playerAccessToken,refresh:'1'}),{redirect:'error'}).catch(()=>null);
+ check(http?.ok,'Deployed portal HTTP failure');
+ const remote=(await http.json()).portal;
+ check(remote?.abilities?.[0]?.externalId===portal.abilities[0]?.externalId&&remote.session.status==='PAUSED'&&remote.session.id===s.id,'Deployed talent mismatch');
  check(portal.session.id===s.id&&portal.session.status==='PAUSED'&&portal.abilities[0]?.externalId===p.characterExternalId.replace('PJ_','T9_'),'Portal mismatch');
  check(portal.character.portrait,'Missing portrait');
 }
