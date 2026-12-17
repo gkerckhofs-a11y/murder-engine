@@ -1,3 +1,4 @@
+import {onceGuard} from './tribute.mjs';
 import {randomUUID} from 'node:crypto';
 import {SESSION_LOCK} from './vote-storage.mjs';
 
@@ -22,7 +23,7 @@ export function searchFailure(error){
 }
 
 // All guards, debit, discovery, ownership, knowledge and replay receipt commit together.
-export function buildLocationSearchTransaction(loaded,{requestId,locationExternalId,response,notification,now,searchIds}){
+export function buildLocationSearchTransaction(loaded,{rapid=false,requestId,locationExternalId,response,notification,now,searchIds}){
   const {participant,session,source,runtime}=loaded,actor=participant.characterExternalId;
   const pa=runtime.sessionResources.find(r=>r.characterExternalId===actor&&r.resourceExternalId==='RES_PA');
   if(!pa||Number(pa.currentValue)<1)throw Error('INTERACTION_INSUFFICIENT_RESOURCE');
@@ -38,7 +39,7 @@ export function buildLocationSearchTransaction(loaded,{requestId,locationExterna
     sessionGuard:query @check(expr:"response.sessionGuard.gameSession.status == 'LIVE'",message:"SEARCH_SESSION_NOT_LIVE") @redact {gameSession(id:$sessionId){status}}
     accessGuard:query @check(expr:"response.accessGuard.sessionParticipant != null && response.accessGuard.sessionParticipant.gameSessionId == vars.sessionId && response.accessGuard.sessionParticipant.active == true && response.accessGuard.sessionParticipant.playerAccessEnabled == true && response.accessGuard.sessionParticipant.playerAccessToken == vars.token && response.accessGuard.sessionParticipant.characterExternalId == vars.actor",message:"SEARCH_ACCESS_CHANGED") @redact {sessionParticipant(id:$participantId){gameSessionId active playerAccessEnabled playerAccessToken characterExternalId}}
     balanceGuard:query @check(expr:"response.balanceGuard.sessionResource != null && response.balanceGuard.sessionResource.currentValue == vars.expectedValue && vars.expectedValue > 0",message:"SEARCH_BALANCE_CHANGED") @redact {sessionResource(key:{gameSessionId:$sessionId,characterExternalId:$actor,resourceExternalId:"RES_PA"}){currentValue}}
-    cooldownGuard:query @check(expr:"response.cooldownGuard.sessionInteractionUses.size() == 0",message:"SEARCH_COOLDOWN") @redact {sessionInteractionUses(where:{gameSessionId:{eq:$sessionId},actorCharacterExternalId:{eq:$actor},interactionExternalId:{in:$searchIds},createdAt:{gt:$cutoff}},limit:1){id}}
+    cooldownGuard:query @check(expr:"response.cooldownGuard.sessionInteractionUses.size() ${rapid?'>':'=='} 0",message:"SEARCH_COOLDOWN") @redact {sessionInteractionUses(where:{gameSessionId:{eq:$sessionId},actorCharacterExternalId:{eq:$actor},interactionExternalId:{in:$searchIds},createdAt:{gt:$cutoff}},limit:1){id}}
   `;
   if(clue){
     declarations.push('$clueId:String!','$discovery:SessionClueDiscovery_Data!');variables.clueId=clue.externalId;
@@ -48,6 +49,12 @@ export function buildLocationSearchTransaction(loaded,{requestId,locationExterna
   if(object){
     declarations.push('$objectId:String!');variables.objectId=object.externalId;
     body+=`objectGuard:query @check(expr:"response.objectGuard.sessionObject != null && response.objectGuard.sessionObject.inPlay == true && response.objectGuard.sessionObject.holderType == 'LOCATION' && response.objectGuard.sessionObject.holderExternalId == vars.locationExternalId",message:"SEARCH_REWARD_CHANGED") @redact {sessionObject(key:{gameSessionId:$sessionId,objectExternalId:$objectId}){inPlay holderType holderExternalId}}\n`;
+  }
+  if(rapid){
+    variables.talent='T9_DARIUS';
+    variables.rapidUse={...variables.use,interactionExternalId:variables.talent,costValue:0,costResourceExternalId:null};
+    declarations.push('$talent:String!','$rapidUse:SessionInteractionUse_Data!');
+    body+=`${onceGuard} rapidUse:sessionInteractionUse_insert(data:$rapidUse)\n`;
   }
   body+=`receipt:sessionLocationSearchCommand_insert(data:$command)
     debit:sessionResource_update(key:{gameSessionId:$sessionId,characterExternalId:$actor,resourceExternalId:"RES_PA"},data:{currentValue_update:{dec:1},updatedAt:$updatedAt})

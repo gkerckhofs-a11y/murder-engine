@@ -1,3 +1,4 @@
+import {activateTalent,requireTalent,talentUsed} from './tribute.mjs';
 import {relationshipContacts} from './relationship-contacts.mjs';
 import {searchRequestId,readSearchReplay,searchFailure,buildLocationSearchTransaction} from './location-search.mjs';
 import {SESSION_LOCK} from './vote-storage.mjs';
@@ -1891,7 +1892,7 @@ export function shapePlayerPortal(participant, session, source, runtime, now=new
     session:{id:session.id,rehearsal:Boolean(session.rehearsalOfId),name:session.name,scheduledAt:session.scheduledAt,venue:session.venue,language:session.language??'FR',status:session.status,startedAt:session.startedAt,pausedAt:session.pausedAt,finishedAt:session.finishedAt,scenarioTitle:session.scenarioVersion?.scenario?.title??'Murder Party',playerSummary:session.scenarioVersion?.playerSummary??''},
     character:{externalId:character.externalId,name:character.name,publicRole:character.publicRole,biography:character.biography,secretIntro:character.secretIntro,interpretationNotes:character.interpretationNotes,appearanceNotes:character.appearanceNotes,apparentMotive:character.apparentMotive,personalTimeline:character.personalTimeline,motto:character.motto,narrativeAge:character.narrativeAge,portrait:mediaOverrideVisual(session,'CHARACTER',character.externalId)??visualMedia(mediaMap,character.portraitMediaId)??skinVisualMedia(source,mediaMap,session,'CHARACTER',character.portraitArchetypeCode)},
     otherCharacters:(session.sessionParticipants_on_gameSession??[]).filter(p=>p.active!==false&&p.characterExternalId&&p.characterExternalId!==characterExternalId).map(p=>{const c=charMap.get(p.characterExternalId);return{characterExternalId:p.characterExternalId,name:c?.name??p.characterExternalId,publicRole:c?.publicRole??null,participantName:p.displayName,portrait:mediaOverrideVisual(session,'CHARACTER',p.characterExternalId)??visualMedia(mediaMap,c?.portraitMediaId)??skinVisualMedia(source,mediaMap,session,'CHARACTER',c?.portraitArchetypeCode)};}),
-    objectives,relationships,resources,knowledge,discoveries,documentEntries,inventory,discoverableAboutMe,pendingAbilityRequests,states,abilities:effectiveAbilities(source,characterExternalId,session).filter(a=>!a.secret),interactions,votes,voteResults,notifications,actionLogs,unreadNotificationCount:notifications.filter(n=>!n.readAt).length,searchCooldownRemainingSeconds:globalLocationSearchCooldownRemaining(source,runtime,characterExternalId,now),
+    objectives,relationships,resources,knowledge,discoveries,documentEntries,inventory,discoverableAboutMe,pendingAbilityRequests,states,abilities:effectiveAbilities(source,characterExternalId,session).filter(a=>!a.secret).map(a=>a.externalId.startsWith("T9_")?{...a,used:talentUsed(runtime,characterExternalId,a.externalId)}:a),interactions,votes,voteResults,notifications,actionLogs,unreadNotificationCount:notifications.filter(n=>!n.readAt).length,searchCooldownRemainingSeconds:globalLocationSearchCooldownRemaining(source,runtime,characterExternalId,now),
   };
 }
 
@@ -2252,6 +2253,7 @@ export async function executePlayerInteraction(token,input,{reader=defaultReader
   const actor=loaded.participant.characterExternalId;
   const id=String(input?.interactionExternalId??'').trim();
   const targetExternalId=String(input?.targetExternalId??'').trim()||null;
+  if(id.startsWith('T9_'))return activateTalent(loaded,input,executor,now);
   const interaction=(loaded.source.interactions??[]).find(i=>i.externalId===id&&i.active!==false);
   if(!interaction)throw new Error('INTERACTION_NOT_FOUND');
   const targetType=String(interaction.targetType??'NONE').toUpperCase();
@@ -2840,7 +2842,11 @@ export async function executePlayerLocationAction(token,input,{reader=defaultRea
     throw new Error('LOCATION_EMPTY');
 
   const resources=(loaded.runtime.sessionResources??[]).filter(r=>r.characterExternalId===actor); const shaped=locationActionShape(loaded.source,loaded.runtime,loaded.session,actor,locationExternalId,resources,now instanceof Date?now:new Date(now));
-  const action=shaped.actions.find(a=>a.externalId===interactionExternalId); if(!action) throw new Error('LOCATION_ACTION_NOT_AVAILABLE'); if(!action.available) throw new Error(action.blockedReason||'LOCATION_ACTION_BLOCKED');
+  const action=shaped.actions.find(a=>a.externalId===interactionExternalId); if(!action) throw new Error('LOCATION_ACTION_NOT_AVAILABLE'); const rapid=input?.talent==='T9_DARIUS';
+  if(rapid){
+    requireTalent(loaded,input.talent);
+    if(interactionExternalId!=='SYSTEM_LOCATION_SEARCH'||!(action.searchCooldownRemainingSeconds>0))throw Error('TALENT_UNAVAILABLE');
+  }else if(!action.available) throw new Error(action.blockedReason||'LOCATION_ACTION_BLOCKED');
   let result;let atomicSearch=false;
   if(interactionExternalId==='SYSTEM_LOCATION_SEARCH'){
     atomicSearch=true;result=prepareSystemLocationSearch(loaded,locationExternalId);
@@ -2921,7 +2927,7 @@ export async function executePlayerLocationAction(token,input,{reader=defaultRea
   const notification={gameSessionId:loaded.session.id,characterExternalId:actor,kind:physicalPickup?'PHYSICAL_PICKUP':'LOCATION',title:notificationTitle,body,priority:physicalPickup?'IMPORTANT':'NORMAL',refExternalId:physicalPickup?reward.object.externalId:locationExternalId,createdAt:nowIso(now),readAt:null};
   const response={result,reward,location:{externalId:location.externalId,name:location.name}};
   if(atomicSearch){
-    const transaction=buildLocationSearchTransaction(loaded,{requestId,locationExternalId,response,notification,now,searchIds:['SYSTEM_LOCATION_SEARCH',...(loaded.source.interactions??[]).filter(isLocationSearchInteraction).map(i=>i.externalId)]});
+    const transaction=buildLocationSearchTransaction(loaded,{rapid,requestId,locationExternalId,response,notification,now,searchIds:['SYSTEM_LOCATION_SEARCH',...(loaded.source.interactions??[]).filter(isLocationSearchInteraction).map(i=>i.externalId)]});
     try{await executor(transaction.operation,transaction.variables);}
     catch(error){
       const replay=await readSearchReplay(reader,loaded,requestId,locationExternalId);if(replay)return replay;

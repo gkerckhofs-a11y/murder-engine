@@ -591,6 +591,48 @@ function isSearchLocationAction(i:any){
 }
 function playerCountdown(total:number){const sec=Math.max(0,Math.floor(total));return `${String(Math.floor(sec/60)).padStart(2,'0')}:${String(sec%60).padStart(2,'0')}`;}
 
+function TributeCard({portal,token,cooldown,onRefresh}:{portal:Portal;token:string;cooldown:number;onRefresh:()=>Promise<void>}){
+  const [picked,pick]=useState<any[]>([]);
+  const [scan,setScan]=useState(false);
+  const [room,setRoom]=useState('');
+  const [message,tell]=useState('');
+  const [pending,wait]=useState(false);
+  const talent=portal.abilities?.find((a:any)=>a.externalId.startsWith('T9_'));
+  if(!talent)return null;
+  const id=talent.externalId, rapid=id==='T9_DARIUS', count=id==='T9_ASH'?2:['T9_CASSIUS','T9_FINN'].includes(id)?1:0;
+  const live=portal.session.status==='LIVE';
+  const confirm=id==='T9_FINN'?'Je confirme avoir échangé une information avec Finn':
+    ['T9_AXEL','T9_ASH'].includes(id)?'Je suis Octavia et je valide la demande':rapid?'Je fouille maintenant (1 PA)':'Je confirme mon choix';
+  async function submit(){
+    wait(true); tell('');
+    try{
+      const data=await postJson(rapid?'/api/player/location/action':'/api/player/interaction',rapid?
+        {token,locationExternalId:room,interactionExternalId:'SYSTEM_LOCATION_SEARCH',talent:id,requestId:crypto.randomUUID()}:
+        {token,interactionExternalId:id,confirmed:true,targets:picked.map(p=>p.characterExternalId)});
+      tell(data.result.body||'Je retrouve le résultat de ma fouille dans mes notifications.');
+      pick([]);setRoom('');
+    }catch{tell(rapid?'Je vérifie le lieu, mon délai et mes PA avant de réessayer.':'Je vérifie mes notifications et la disponibilité de mon talent.');}
+    finally{try{await onRefresh();}finally{wait(false);}}
+  }
+  return <section className="playerCard">
+    <small>MON TALENT · {talent.used?'Utilisé':!live?'En pause':!talent.maxUses?'Dans mon sac':rapid&&!cooldown?'Après une fouille':'Disponible'}</small>
+    <h3>{talent.name}</h3><p>{talent.description}</p>
+    {message&&<p role="status">{message}</p>}
+    {live&&!talent.used&&!!talent.maxUses&&(!rapid||cooldown>0)&&<>
+      {picked.map(p=><p key={p.characterExternalId}>{p.name}</p>)}
+      {room&&<p>Lieu scanné · {room}</p>}
+      {(rapid?!room:picked.length<count)?
+        <button className="playerPrimary" disabled={pending} onClick={()=>setScan(true)}>{rapid?'Je scanne un lieu':'Je scanne un champion'}</button>:
+        <button className="playerPrimary" disabled={pending} onClick={submit}>{confirm}</button>}
+      {(room||picked.length>0)&&<button className="playerSecondary" disabled={pending} onClick={()=>{pick([]);setRoom('');}}>Je change mon choix</button>}
+      {scan&&(rapid?<QrLocationScanner token={token} language={portal.session.language} onClose={()=>setScan(false)} onSelect={v=>{setRoom(v);setScan(false);}}/>:
+        <QrCharacterScanner title="Je choisis un champion" mode="DIRECT" language={portal.session.language}
+          targets={portal.otherCharacters.filter((p:any)=>!picked.some(x=>x.characterExternalId===p.characterExternalId))}
+          onClose={()=>setScan(false)} onSelect={(p:any)=>{pick([...picked,p]);setScan(false);}}/>)}
+    </>}
+  </section>;
+}
+
 function PlayerActions({token,portal,busy,onExecute,onRefresh,onVote}:{token:string;portal:Portal;busy:boolean;onExecute:(id:string,target:string|null,requestOnly:boolean,options?:{offeredObjectExternalId?:string|null;businessDealTerms?:string|null})=>Promise<any>|void;onRefresh:()=>Promise<void>;onVote:(id:string,round:number,selected:string[])=>void}){
   const [targets,setTargets]=useState<Record<string,string>>({});
   const [scannerOpen,setScannerOpen]=useState(false);
@@ -773,6 +815,7 @@ function PlayerActions({token,portal,busy,onExecute,onRefresh,onVote}:{token:str
       <div><small>{tr(portal,'Prochaine fouille','Next search')}</small><strong>{searchCooldown>0?playerCountdown(searchCooldown):tr(portal,'Disponible','Available')}</strong></div>
     </section>
 
+    <TributeCard token={token} portal={portal} cooldown={searchCooldown} onRefresh={onRefresh}/>
     {portal.votes?.length>0&&<section className="playPriorityBlock">
       <div className="playPriorityTitle"><span>🗳</span><div><small>{tr(portal,'DÉCISION EN COURS','DECISION IN PROGRESS')}</small><strong>{tr(portal,'Votre vote est attendu','Your vote is required')}</strong></div></div>
       <PlayerVotes key={JSON.stringify(portal.votes.map((v:any)=>[v.externalId,v.round]))} portal={portal} busy={busy} onVote={onVote}/>
