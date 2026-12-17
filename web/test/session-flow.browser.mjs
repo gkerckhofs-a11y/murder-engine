@@ -114,6 +114,32 @@ try{
   assert.equal(await page.getByRole('radio').isChecked(),false);
   assert.deepEqual(errors,[]);
   console.log('PASS votes et rubriques mobiles');
+
+  const portrait={externalId:'face',source:'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="12" height="12"/%3E'};
+  const badge={externalId:'badge',source:portrait.source.replace('12','14')};
+  Object.assign(portal,{
+    otherCharacters:[{portrait}],inventory:[
+      {objectExternalId:'plain',name:'Clé',visualCode:'KEY'},
+      {objectExternalId:'leak',name:'Montre',visualMedia:{...portrait,externalId:'copy'}},
+      {objectExternalId:'badge',name:'Badge',visualMedia:badge}
+    ],
+    discoveries:[{clueExternalId:'report',clue:{playerName:'Constat',inBag:true,
+      visualMedia:portrait,immersiveDocument:{title:'Constat',media:[portrait],textContent:'Rapport'}}}]
+  });
+  await page.clock.fastForward(21000);
+  await button(/^🎒/).click();
+  const item=id=>page.locator('[data-read-id="bag:'+id+'"]');
+  await item('object:badge').waitFor();
+  for(const id of ['object:plain','object:leak','clue:report']){
+    assert.equal(await item(id).count(),1);
+    assert.equal(await item(id).locator('img').count(),0);
+  }
+  assert.equal(await item('object:badge').locator('.objectVisualThumb img').getAttribute('src'),badge.source);
+  await item('clue:report').getByRole('button',{name:/Examiner/}).click();
+  assert.equal(await page.getByRole('dialog').locator('img').getAttribute('src'),portrait.source);
+  await button('Fermer le document').click();
+  assert.deepEqual(errors,[]);
+  console.log('PASS objets sans image, badge et portrait en pièce jointe');
 }finally{
   await browser.close();
   await server.close();

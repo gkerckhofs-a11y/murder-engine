@@ -62,6 +62,9 @@ jobs:
           if ! git diff --quiet "$PREVIOUS_SHA" HEAD -- functions/src/casino functions/src/index.mjs; then
             firebase deploy --project "$FIREBASE_PROJECT_ID" --only functions:getPublicPlayerCasinoTable,functions:executePublicPlayerCasinoAction,functions:manageSessionCasinoView --non-interactive
           fi
+          if ! git diff --quiet "$PREVIOUS_SHA" HEAD -- functions/src/player.mjs functions/src/location-search.mjs functions/src/tribute*.mjs; then
+            firebase deploy --project "$FIREBASE_PROJECT_ID" --only functions:getPublicPlayerPortal,functions:executePublicPlayerInteraction,functions:executePublicPlayerLocationAction,functions:examinePublicPlayerDocument --non-interactive
+          fi
       - name: Deploy interface
         if: github.ref == 'refs/heads/deploy/organizer-hosting'
         env:
@@ -75,3 +78,9 @@ jobs:
           FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
           CASINO_VERIFY_SESSION_ID: d1a40507-811f-4695-a119-e16ed74eb5cd
         run: node functions/tools/verify-casino-release.mjs
+
+      - name: Check and upgrade only the paused Tribute test on initial release
+        if: github.ref == 'refs/heads/deploy/organizer-hosting' && github.event.before == '5269c4ddcc379225405b5ddd955269a4dee54e05'
+        env:
+          FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
+        run: node functions/tools/upgrade-tribute-test.mjs

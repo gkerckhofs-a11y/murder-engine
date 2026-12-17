@@ -6,6 +6,7 @@ type Props = {
   entry:any;
   buttonLabel?:string;
   compact?:boolean;
+  paperPreview?:boolean;
   language?:string|null;
 };
 
@@ -28,6 +29,7 @@ export default function ImmersiveDocument({
   entry,
   buttonLabel,
   compact=false,
+  paperPreview=false,
   language='FR',
 }:Props){
   const doc=documentData(entry);
@@ -87,7 +89,7 @@ export default function ImmersiveDocument({
       aria-label={`${resolvedButtonLabel} : ${title}`}
     >
       <span className="immersiveDocThumb" aria-hidden="true">
-        {first?.source
+        {!paperPreview&&first?.source
           ? <img src={first.source} alt="" loading="lazy"/>
           : <span className="immersivePaperMini"><i></i><i></i><i></i><i></i></span>
         }
@@ -98,7 +100,7 @@ export default function ImmersiveDocument({
           {media.length>1
             ? `${media.length} ${tx(language,'pages','pages')}`
             : first
-              ? tx(language,'Fac-similé numérique','Digital facsimile')
+              ? paperPreview?tx(language,'Document avec pièce jointe','Document with attachment'):tx(language,'Fac-similé numérique','Digital facsimile')
               : tx(language,'Document numérique','Digital document')}
         </small>
         <strong>{resolvedButtonLabel}</strong>
